@@ -103,6 +103,21 @@ final readonly class VersionRepository
         return $this->finish($uid, VersionStatus::Skipped, ['error_message' => $this->truncate($reason)]);
     }
 
+    /**
+     * Hands a version in processing back to "pending", so that the next
+     * worker can claim it again.
+     */
+    public function release(int $uid): bool
+    {
+        $affectedRows = $this->getConnection()->update(
+            self::TABLE_NAME,
+            ['status' => VersionStatus::Pending->value, 'processing_started_at' => 0],
+            ['uid' => $uid, 'status' => VersionStatus::Processing->value]
+        );
+
+        return $affectedRows === 1;
+    }
+
     public function delete(int $uid): void
     {
         $this->getConnection()->delete(self::TABLE_NAME, ['uid' => $uid]);

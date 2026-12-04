@@ -152,8 +152,16 @@ lock while a worker is running:
 * * * * * flock -n /tmp/adaptive_video.lock /path/to/vendor/bin/typo3 messenger:consume adaptive_video
 ```
 
-Restart the worker after a deployment. An encoding aborted by a restart is
-handed out again after `redeliverTimeout` and continues from the start.
+Restart the worker after a deployment, so that it uses the new code. An
+encoding aborted by a restart is handed out again after `redeliverTimeout` and
+continues from the start.
+
+A worker that was not restarted after a change of the encoding profile stops
+by itself: it hands a version created after its start with another profile
+back to the queue and exits after that message. The process manager or the
+cron job starts it again with the current configuration, which then encodes
+the version. Versions created before the worker started with another profile
+are skipped as outdated.
 
 `-v`, `-vv` and `-vvv` print the progress of the worker: `-vv` shows when a
 video is started, encoded and ready.
