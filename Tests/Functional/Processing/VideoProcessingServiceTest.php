@@ -9,6 +9,8 @@ use Mfd\AdaptiveVideo\Configuration\ExtensionSettings;
 use Mfd\AdaptiveVideo\Domain\Model\Version;
 use Mfd\AdaptiveVideo\Domain\Model\VersionStatus;
 use Mfd\AdaptiveVideo\Domain\Repository\VersionRepository;
+use Mfd\AdaptiveVideo\Messenger\Message\ProcessVideoMessage;
+use Mfd\AdaptiveVideo\Messenger\WorkerState;
 use Mfd\AdaptiveVideo\Processing\ArtifactValidator;
 use Mfd\AdaptiveVideo\Processing\Exception\ProcessingException;
 use Mfd\AdaptiveVideo\Processing\FfmpegEncoder;
@@ -16,11 +18,16 @@ use Mfd\AdaptiveVideo\Processing\Rendition;
 use Mfd\AdaptiveVideo\Processing\SourceAnalyzer;
 use Mfd\AdaptiveVideo\Processing\SourceInfo;
 use Mfd\AdaptiveVideo\Processing\VideoProcessingService;
+use Mfd\AdaptiveVideo\Scan\VersionScheduler;
 use Mfd\AdaptiveVideo\Storage\LocalFilesystemStorage;
 use Mfd\AdaptiveVideo\Tests\Functional\AbstractFunctionalTestCase;
 use PHPUnit\Framework\MockObject\Stub;
 use Psr\Log\NullLogger;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Event\WorkerStartedEvent;
+use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Worker;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Resource\Index\FileIndexRepository;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
@@ -32,6 +39,12 @@ final class VideoProcessingServiceTest extends AbstractFunctionalTestCase
 
     private VersionRepository $versionRepository;
     private string $sha1;
+
+    /**
+     * @var list<object>
+     */
+    private array $dispatchedMessages = [];
+    private bool $failDispatch = false;
 
     protected function setUp(): void
     {
@@ -71,6 +84,7 @@ final class VideoProcessingServiceTest extends AbstractFunctionalTestCase
         ?FfmpegEncoder $encoder = null,
         ?ArtifactValidator $validator = null,
         ?CacheInvalidator $cacheInvalidator = null,
+        ?WorkerState $workerState = null,
     ): VideoProcessingService {
         $settings = ExtensionSettings::fromArray($configuration + ['maxRuntime' => '600', 'redeliverTimeout' => '900']);
 
@@ -84,8 +98,44 @@ final class VideoProcessingServiceTest extends AbstractFunctionalTestCase
             $this->get(ResourceFactory::class),
             $settings,
             $cacheInvalidator ?? $this->createStub(CacheInvalidator::class),
+            new VersionScheduler($this->versionRepository, $this->createMessageBus(), $settings),
+            $workerState ?? new WorkerState(),
             new NullLogger()
         );
+    }
+
+    /**
+     * Records dispatched messages instead of sending them to a transport.
+     */
+    private function createMessageBus(): MessageBusInterface
+    {
+        $messageBus = $this->createStub(MessageBusInterface::class);
+        $messageBus->method('dispatch')->willReturnCallback(function (object $message): Envelope {
+            if ($this->failDispatch) {
+                throw new \RuntimeException('Transport not available', 1793000099);
+            }
+
+            $this->dispatchedMessages[] = $message;
+
+            return new Envelope($message);
+        });
+
+        return $messageBus;
+    }
+
+    private function createStartedWorkerState(): WorkerState
+    {
+        $workerState = new WorkerState();
+        $workerState->onWorkerStarted(new WorkerStartedEvent(new Worker([], $this->createStub(MessageBusInterface::class))));
+
+        return $workerState;
+    }
+
+    private function setCreatedAt(int $versionUid, int $createdAt): void
+    {
+        $this->get(ConnectionPool::class)
+            ->getConnectionForTable(VersionRepository::TABLE_NAME)
+            ->update(VersionRepository::TABLE_NAME, ['created_at' => $createdAt], ['uid' => $versionUid]);
     }
 
     /**
@@ -253,6 +303,63 @@ final class VideoProcessingServiceTest extends AbstractFunctionalTestCase
         $version = $this->getVersion($uid);
         self::assertSame(VersionStatus::Skipped, $version->status);
         self::assertSame('Encoding profile changed after the version was created.', $version->errorMessage);
+        self::assertSame([], $this->dispatchedMessages);
+    }
+
+    public function testVersionCreatedBeforeWorkerStartWithChangedProfileIsSkipped(): void
+    {
+        $uid = $this->createVersion(configuration: ['ffmpegOptions' => '-preset slow']);
+        $this->setCreatedAt($uid, time() - 60);
+        $workerState = $this->createStartedWorkerState();
+
+        $this->createSubject($this->createAnalyzer(), workerState: $workerState)->process($uid);
+
+        self::assertSame(VersionStatus::Skipped, $this->getVersion($uid)->status);
+        self::assertSame([], $this->dispatchedMessages);
+        self::assertFalse($workerState->isStopRequested());
+    }
+
+    public function testVersionCreatedAfterWorkerStartWithChangedProfileIsRequeuedAndStopsWorker(): void
+    {
+        // The version was created with the configuration of a deployment the worker does not know yet
+        $uid = $this->createVersion(configuration: ['ffmpegOptions' => '-preset slow']);
+        $this->setCreatedAt($uid, time() + 60);
+        $workerState = $this->createStartedWorkerState();
+
+        $this->createSubject($this->createAnalyzer(), workerState: $workerState)->process($uid);
+
+        $version = $this->getVersion($uid);
+        self::assertSame(VersionStatus::Pending, $version->status);
+        self::assertSame(0, $version->processingStartedAt);
+        self::assertSame('', $version->errorMessage);
+        self::assertCount(1, $this->dispatchedMessages);
+        self::assertInstanceOf(ProcessVideoMessage::class, $this->dispatchedMessages[0]);
+        self::assertSame($uid, $this->dispatchedMessages[0]->versionUid);
+        self::assertTrue($workerState->isStopRequested());
+    }
+
+    public function testRequeuedVersionIsProcessedByRestartedWorker(): void
+    {
+        $uid = $this->createVersion(configuration: ['ffmpegOptions' => '-preset slow']);
+        $this->setCreatedAt($uid, time() + 60);
+        $this->createSubject($this->createAnalyzer(), workerState: $this->createStartedWorkerState())->process($uid);
+
+        // The restarted worker runs with the configuration the version was created with
+        $this->createSubject($this->createAnalyzer(), ['ffmpegOptions' => '-preset slow'], workerState: $this->createStartedWorkerState())->process($uid);
+
+        self::assertSame(VersionStatus::Ready, $this->getVersion($uid)->status);
+    }
+
+    public function testVersionIsRemovedIfRequeueingFails(): void
+    {
+        $uid = $this->createVersion(configuration: ['ffmpegOptions' => '-preset slow']);
+        $this->setCreatedAt($uid, time() + 60);
+        $this->failDispatch = true;
+
+        $this->createSubject($this->createAnalyzer(), workerState: $this->createStartedWorkerState())->process($uid);
+
+        // Without a message the version would block the file; the next scan creates it again
+        self::assertNull($this->versionRepository->findByUid($uid));
     }
 
     public function testValidSourceIsPublishedAndBecomesReady(): void

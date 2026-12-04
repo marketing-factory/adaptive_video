@@ -197,6 +197,27 @@ final class VersionRepositoryTest extends AbstractFunctionalTestCase
         self::assertSame('Duration below minimum', $skippedVersion->errorMessage);
     }
 
+    public function testReleaseMakesProcessingVersionClaimableAgain(): void
+    {
+        $uid = $this->createProcessingVersion();
+
+        self::assertTrue($this->subject->release($uid));
+
+        $version = $this->subject->findByUid($uid);
+        self::assertSame(VersionStatus::Pending, $version?->status);
+        self::assertSame(0, $version->processingStartedAt);
+        self::assertTrue($this->subject->claim($uid, self::MAX_RUNTIME));
+    }
+
+    public function testReleaseIgnoresFinishedVersions(): void
+    {
+        $uid = $this->createProcessingVersion();
+        $this->subject->markReady($uid, '1/' . $uid);
+
+        self::assertFalse($this->subject->release($uid));
+        self::assertSame(VersionStatus::Ready, $this->subject->findByUid($uid)?->status);
+    }
+
     public function testFindActiveReturnsNullWithoutReadyVersion(): void
     {
         $this->createProcessingVersion();

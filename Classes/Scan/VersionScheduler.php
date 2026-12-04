@@ -39,12 +39,7 @@ final readonly class VersionScheduler
         }
 
         try {
-            // Explicit transport: with routing only, TYPO3 would additionally
-            // send the message to the "*" fallback (synchronous) transport
-            $this->messageBus->dispatch(
-                new ProcessVideoMessage($versionUid),
-                [new TransportNamesStamp([TransportFactory::TRANSPORT_NAME])]
-            );
+            $this->requeue($versionUid);
         } catch (\Throwable $e) {
             // Without a message the version would stay pending forever and
             // block the next scan from scheduling the file again
@@ -53,5 +48,18 @@ final readonly class VersionScheduler
         }
 
         return $versionUid;
+    }
+
+    /**
+     * Hands an existing version to the worker queue.
+     */
+    public function requeue(int $versionUid): void
+    {
+        // Explicit transport: with routing only, TYPO3 would additionally
+        // send the message to the "*" fallback (synchronous) transport
+        $this->messageBus->dispatch(
+            new ProcessVideoMessage($versionUid),
+            [new TransportNamesStamp([TransportFactory::TRANSPORT_NAME])]
+        );
     }
 }

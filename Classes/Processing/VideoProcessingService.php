@@ -8,7 +8,9 @@ use Mfd\AdaptiveVideo\Cache\CacheInvalidator;
 use Mfd\AdaptiveVideo\Configuration\ExtensionSettings;
 use Mfd\AdaptiveVideo\Domain\Model\Version;
 use Mfd\AdaptiveVideo\Domain\Repository\VersionRepository;
+use Mfd\AdaptiveVideo\Messenger\WorkerState;
 use Mfd\AdaptiveVideo\Processing\Exception\ProcessingException;
+use Mfd\AdaptiveVideo\Scan\VersionScheduler;
 use Mfd\AdaptiveVideo\Storage\ArtifactStorageInterface;
 use Psr\Log\LoggerInterface;
 use TYPO3\CMS\Core\Resource\File;
@@ -33,6 +35,8 @@ final readonly class VideoProcessingService
         private ResourceFactory $resourceFactory,
         private ExtensionSettings $settings,
         private CacheInvalidator $cacheInvalidator,
+        private VersionScheduler $versionScheduler,
+        private WorkerState $workerState,
         private LoggerInterface $logger,
     ) {
     }
@@ -79,6 +83,11 @@ final readonly class VideoProcessingService
         }
 
         if ($this->settings->createProfileSnapshot()->getFingerprint() !== $version->profileFingerprint) {
+            if ($this->workerState->isOutdatedFor($version)) {
+                $this->handOverToRestartedWorker($version);
+                return;
+            }
+
             // Encoding with the current profile would not match the version; the next scan creates a new one
             $this->skip($version, 'Encoding profile changed after the version was created.');
             return;
@@ -209,6 +218,29 @@ final readonly class VideoProcessingService
         }
 
         return $file;
+    }
+
+    /**
+     * The version is newer than this worker, so the worker runs with an
+     * outdated configuration. Queue the version again and stop the worker;
+     * the restarted worker processes it with the current configuration.
+     */
+    private function handOverToRestartedWorker(Version $version): void
+    {
+        $this->logger->notice('Version {versionUid} (file {fileUid}) was created after this worker started, with another encoding profile. Stopping the worker, so that it restarts with the current configuration.', [
+            'versionUid' => $version->uid,
+            'fileUid' => $version->fileUid,
+        ]);
+        $this->workerState->requestStop();
+        // Release first: a worker receiving the message must be able to claim the version
+        $this->versionRepository->release($version->uid);
+        try {
+            $this->versionScheduler->requeue($version->uid);
+        } catch (\Throwable $e) {
+            // Without a message the version would stay pending forever; the next scan creates it again
+            $this->versionRepository->delete($version->uid);
+            throw $e;
+        }
     }
 
     private function skip(Version $version, string $reason): void
