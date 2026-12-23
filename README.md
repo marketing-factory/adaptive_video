@@ -147,6 +147,14 @@ numprocs=1
 stopwaitsecs=10800
 ```
 
+Keep in mind, that runtime for the worker should be set according to the encoding time of your videos. 
+A good rule of thumb is, that the worker should run at least as long as your video runtime. 
+One hour as the core is fine, as long as you don't deploy new versions of the worker.
+
+Keep also in mind, that changes in the config are not considered as long as the worker is running. 
+If you change the config and need the settings before the maximum runtime, 
+you have to restart the worker by your own.
+
 Without a process manager, cron with `flock` works as well. Calls fail on the
 lock while a worker is running:
 
