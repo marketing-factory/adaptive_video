@@ -8,8 +8,9 @@ browsers without JavaScript, the original file is delivered.
 - Works with all output via `<f:media>` / the `RendererRegistry` (e.g. the
   Text & Media content element). Templates with their own `<video>` markup are
   not covered yet.
-- Native HLS where available (Safari, iOS), otherwise hls.js (light build,
-  loaded only when needed).
+- Prefers hls.js (light build) where supported, so playback starts at the
+  resolution fitting the screen; falls back to the browser's native HLS
+  (iOS Safari), then the original. Configurable via `adaptiveVideo.preferHlsJs`.
 - Poster images from `b13/poster-image` are supported.
 
 ## How it works
@@ -112,6 +113,7 @@ previous versions stay active until the new ones are ready.
 | `adaptiveVideo.enabled` | `true` | Deliver streams on this site. |
 | `adaptiveVideo.preload` | `metadata` | Used if the template sets no `preload`. With `none` and `metadata`, segments are loaded on play only. |
 | `adaptiveVideo.capLevelToPlayerSize` | `true` | hls.js does not load renditions larger than the player. |
+| `adaptiveVideo.preferHlsJs` | `true` | Use hls.js where supported so playback starts at the resolution fitting the screen, instead of the browser's built-in HLS (e.g. Chrome on macOS), which begins with a low bandwidth-probe segment. iOS Safari always uses its built-in player. Turn off to use the built-in HLS wherever the browser offers it. |
 
 ## Operation
 

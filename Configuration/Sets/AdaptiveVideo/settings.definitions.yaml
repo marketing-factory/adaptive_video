@@ -29,3 +29,13 @@ settings:
     type: bool
     default: true
     category: adaptiveVideo
+  adaptiveVideo.preferHlsJs:
+    label: 'Prefer hls.js over the browser''s built-in HLS'
+    description: >-
+      hls.js starts at the quality fitting the screen, while some browsers'
+      built-in HLS (e.g. Chrome on macOS) begin with a low bandwidth-probe
+      segment. iOS Safari always uses its built-in player. Turn off to use the
+      built-in HLS wherever the browser offers it.
+    type: bool
+    default: true
+    category: adaptiveVideo

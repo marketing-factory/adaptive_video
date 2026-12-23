@@ -285,6 +285,21 @@ settings per site:
 		hls.js does not load renditions larger than the player. Native HLS
 		(Safari) decides on its own.
 
+.. container:: table-row
+
+	Setting
+		adaptiveVideo.preferHlsJs
+
+	Default
+		`true`
+
+	Description
+		Use hls.js where supported so playback starts at the resolution
+		fitting the screen, instead of the browser's built-in HLS (e.g.
+		Chrome on macOS), which begins with a low bandwidth-probe segment.
+		iOS Safari always uses its built-in player. Turn off to use the
+		built-in HLS wherever the browser offers it.
+
 .. _configuration-logging:
 
 Logging

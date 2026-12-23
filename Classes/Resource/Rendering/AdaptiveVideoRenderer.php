@@ -75,6 +75,7 @@ class AdaptiveVideoRenderer extends VideoTagRenderer
             'adaptive-video-src' => $playlistUrl,
             'adaptive-video-preload' => (string)$options['preload'],
             'adaptive-video-cap-level' => $siteSettings?->get('adaptiveVideo.capLevelToPlayerSize', true) ? '1' : '0',
+            'adaptive-video-prefer-hlsjs' => $siteSettings?->get('adaptiveVideo.preferHlsJs', true) ? '1' : '0',
         ]);
         if ($autoplay) {
             $options['data']['adaptive-video-autoplay'] = '1';
